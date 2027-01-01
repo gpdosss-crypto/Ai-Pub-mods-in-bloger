@@ -1,25 +1,42 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-blogger_publish.py — أداة النشر الرسمية على Blogger عبر Blogger API v3
-=====================================================================
+blogger_publish.py — أداة التحكم الكامل بمدونة Blogger (API v3 الرسمي)
+======================================================================
 مجانية بالكامل عبر واجهة جوجل الرسمية — بلا أي أداة أو خدمة خارجية.
 Python 3.8+ بمكتبات النظام فقط (لا تحتاج pip install أي شيء).
 
-الاستخدام:
-  python3 blogger_publish.py setup                        # إعداد لمرة واحدة: تفويض OAuth
-  python3 blogger_publish.py publish --file مقال.html \
-         --title "تحميل مود JEI لماين كرافت" \
-         --slug "jei-mod" --labels "مود,Java,JEI"         # نشر فوري (بحيلة الرابط النظيف)
-  python3 blogger_publish.py publish ... --draft-only     # مسودة فقط
-  python3 blogger_publish.py publish ... --schedule "2027-01-05T10:00:00Z"  # جدولة
-  python3 blogger_publish.py update --post-id 123 --file مقال.html --title "عنوان جديد"
-  python3 blogger_publish.py list                          # آخر 10 مقالات (اختبار الاتصال)
+نموذج الأمان:
+  • رمز الاتصال (refresh_token) يعيش في blogger_config.json بجانب هذه الأداة
+    (في المستودع الخاص) — لا يوضع في كود الموقع أبداً، فأي كود بالصفحة يراه
+    كل زائر وكل أداة تحليل خارجية. الأداة تتصل بجوجل مباشرة ولا تمر عبر الموقع.
+  • حارس تسرب مدمج: قبل نشر أي محتوى تُفحص المادة بحثاً عن الأسرار،
+    وإن وُجد سر في المحتوى يتوقف النشر فوراً.
 
-تقنية الرابط الدائم: Blogger API لا يسمح بتعيين رابط مخصص مباشرة، لذا:
-  1) تُنشأ المسودة بعنوان إنجليزي (slug) فيتولد رابط نظيف منه
-  2) ثم يُحدَّث العنوان إلى العربي — والرابط يبقى كما وُلِّد
-  3) ثم تُنشر المسودة (فوراً أو مجدولة)
+الأوامر:
+  setup                 إعداد لمرة واحدة: تفويض OAuth وحفظ التوكن
+  publish               نشر مقال (مسودة بـ slug إنجليزي ← عنوان عربي ← نشر/جدولة)
+  update                تحديث مقال موجود
+  list                  عرض آخر 10 مقالات
+  delete                حذف مقال أو صفحة
+  page                  إدارة صفحات الموقع (من نحن، اتصل بنا، DMCA...)
+  comments              إدارة التعليقات (عرض/اعتماد/سبام/حذف)
+  token                 إدارة رمز الاتصال: عرض الحالة / تعيين جديد / مسح
+
+أمثلة:
+  python3 blogger_publish.py setup
+  python3 blogger_publish.py publish --file مقال.html --title "تحميل مود JEI" \
+         --slug "jei-mod" --labels "مود,Java,JEI"
+  python3 blogger_publish.py publish --file مقال.html --title "..." --schedule "2027-01-05T10:00:00+03:00"
+  python3 blogger_publish.py page --file about.html --title "من نحن" --slug about
+  python3 blogger_publish.py token            # حالة الرمز
+  python3 blogger_publish.py token --set "1//0abc..."   # تغيير الرمز بنفسك
+
+تقنية الرابط الدائم النظيف: Blogger يولّد الرابط من العنوان لحظة الإنشاء،
+فأي عنوان عربي يولّد رابطاً مشفراً قبيحاً. الحل المدمج:
+  1) تُنشأ المسودة بعنوان إنجليزي (slug) فيتولد رابط نظيف
+  2) يُحدَّث العنوان إلى العربي — والرابط يبقى كما وُلِّد
+  3) تُنشر المسودة (فوراً أو مجدولة)
 """
 import argparse
 import http.server
@@ -88,6 +105,29 @@ def slugify(text):
     return s[:60] or "post"
 
 
+def read_content(path):
+    """قراءة ملف محتوى مع تحذير إن كان صفحة HTML كاملة."""
+    with open(path, encoding="utf-8") as f:
+        content = f.read()
+    if not content.strip():
+        sys.exit("❌ ملف المحتوى فارغ.")
+    if "<html" in content[:200].lower() and "<body" in content.lower():
+        print("⚠️ تنبيه: الملف يبدو صفحة HTML كاملة — المطلوب المحتوى فقط (ما بين <body>).")
+    return content
+
+
+def guard_secrets(cfg, content):
+    """🚨 حارس التسرب: يمنع نشر أي محتوى يحتوي أسرار الاتصال."""
+    secrets = {
+        "refresh_token": cfg.get("refresh_token"),
+        "client_secret": cfg.get("client_secret"),
+        "client_id": cfg.get("client_id"),
+    }
+    for name, value in secrets.items():
+        if value and len(str(value)) > 10 and str(value) in content:
+            sys.exit(f"🚨 أُوقف النشر: وُجد {name} داخل المحتوى! لا يُنشر أي سر على الموقع أبداً.")
+
+
 # ─────────────────────────── المصادقة ───────────────────────────
 
 class BloggerAuth:
@@ -116,7 +156,7 @@ class BloggerAuth:
                 "── إن ظهر invalid_grant: ──\n"
                 " • التوكن عمره 7 أيام إن كان تطبيق OAuth في وضع Testing\n"
                 "   → الحل الدائم: Google Cloud Console → OAuth consent screen → PUBLISH APP\n"
-                " • أو شغّل setup من جديد لتوليد refresh_token جديد.")
+                " • أو غيّر الرمز بنفسك: python3 blogger_publish.py token --set <التوكن-الجديد>")
         self._token = resp["access_token"]
         self._expires = time.time() + float(resp.get("expires_in", 3600))
         return self._token
@@ -125,7 +165,7 @@ class BloggerAuth:
         """نداء Blogger API مع إعادة المحاولة الذكية (401 تجديد / 429 انتظار)."""
         url = f"{API_BASE}{path}"
         last = (0, {})
-        for attempt in range(3):
+        for _attempt in range(3):
             token = self.access_token()
             last = http_json(method, url, body, {"Authorization": f"Bearer {token}"})
             status, resp = last
@@ -201,28 +241,23 @@ def cmd_setup(_args):
     save_config(cfg)
     print("✅ حُفظ refresh_token في blogger_config.json")
 
-    # تحقق فوري من الوصول للمدونة
     auth = BloggerAuth(cfg)
     status, blog = auth.api("GET", f"/blogs/{cfg['blog_id']}")
     if status == 200:
         print(f"✅ الاتصال يعمل: «{blog.get('name')}» — {blog.get('url')}")
-        print("🎉 الإعداد مكتمل. جرّب: python3 blogger_publish.py list")
+        print("🎉 الإعداد مكتمل — من الآن الوكيل يتحكم بالمدونة كاملة دون أي خطوة يدوية.")
+        print("   جرّب: python3 blogger_publish.py list")
     else:
         print(f"⚠️ التوكن سليم لكن قراءة المدونة فشلت ({status}): {blog}")
         print("   تأكد أن blog_id صحيح وأن الحساب المصرَّح هو مالك المدونة.")
 
 
 def cmd_publish(args):
-    """نشر مقال: مسودة بـ slug إنجليزي → تحديث العنوان العربي → نشر/جدولة."""
+    """نشر مقال: مسودة بـ slug إنجليزي ← تحديث العنوان العربي ← نشر/جدولة."""
     cfg = load_config()
     auth = BloggerAuth(cfg)
-
-    with open(args.file, encoding="utf-8") as f:
-        content = f.read()
-    if not content.strip():
-        sys.exit("❌ ملف المقال فارغ.")
-    if "<html" in content[:200].lower() and "<body" in content.lower():
-        print("⚠️ تنبيه: الملف يبدو صفحة HTML كاملة — المطلوب المحتوى فقط (ما بين <body>).")
+    content = read_content(args.file)
+    guard_secrets(cfg, content)  # 🚨 لا سر ينشر على الموقع أبداً
 
     slug = slugify(args.slug or args.title)
     labels = [l.strip() for l in (args.labels or "").split(",") if l.strip()]
@@ -252,7 +287,7 @@ def cmd_publish(args):
     print(f"✔️  حُدِّث العنوان إلى: {args.title}")
 
     if args.draft_only:
-        print(f"📝 المسودة جاهزة للمراجعة اليدوية:")
+        print("📝 المسودة جاهزة للمراجعة اليدوية:")
         print(f"   https://www.blogger.com/blog/post/edit/{blog_id}/{post_id}")
         return
 
@@ -269,7 +304,7 @@ def cmd_publish(args):
     print(f"🔗 الرابط: {final_url}")
     if slug not in final_url:
         print(f"⚠️ الرابط النهائي لا يحتوي الـ slug المطلوب ({slug}).")
-        print("   الحل اليدوي: محرر Blogger → إعدادات المقال → رابط دائم مخصص.")
+        print("   الحل اليدوي: محرر Blogger ← إعدادات المقال ← رابط دائم مخصص.")
     print("📌 وصف البحث (Meta Description) غير قابل للضبط عبر API — أضفه يدوياً من الرابط:")
     print(f"   https://www.blogger.com/blog/post/edit/{blog_id}/{post_id}")
 
@@ -280,8 +315,8 @@ def cmd_update(args):
     auth = BloggerAuth(cfg)
     body = {}
     if args.file:
-        with open(args.file, encoding="utf-8") as f:
-            body["content"] = f.read()
+        body["content"] = read_content(args.file)
+        guard_secrets(cfg, body["content"])
     if args.title:
         body["title"] = args.title
     if args.labels is not None:
@@ -311,13 +346,174 @@ def cmd_list(_args):
         print(f"{p['id']:<22} {state:<8} {p.get('title','')}")
 
 
+def cmd_delete(args):
+    """حذف مقال أو صفحة من المدونة."""
+    cfg = load_config()
+    auth = BloggerAuth(cfg)
+    kind = "pages" if args.type == "page" else "posts"
+    item = "الصفحة" if args.type == "page" else "المقال"
+    status, resp = auth.api("DELETE", f"/blogs/{cfg['blog_id']}/{kind}/{args.id}")
+    if status not in (200, 204):
+        sys.exit(f"❌ فشل حذف {item} ({status}): {resp}")
+    print(f"🗑️ حُذف {item} بنجاح ({args.id})")
+
+
+def cmd_page(args):
+    """إدارة صفحات الموقع (من نحن، اتصل بنا، سياسة الخصوصية، DMCA...)."""
+    cfg = load_config()
+    auth = BloggerAuth(cfg)
+    blog_id = cfg["blog_id"]
+
+    if args.list:
+        status, res = auth.api("GET", f"/blogs/{blog_id}/pages?maxResults=20&fetchBody=false")
+        if status != 200:
+            sys.exit(f"❌ فشل جلب الصفحات ({status}): {res}")
+        items = res.get("items", [])
+        if not items:
+            print("لا صفحات بعد — أنشئ أولى صفحات E-E-A-T (من نحن / اتصل بنا / DMCA).")
+            return
+        print(f"{'page_id':<22} العنوان")
+        for p in items:
+            print(f"{p['id']:<22} {p.get('title','')}")
+        return
+
+    if args.update:
+        if not args.page_id:
+            sys.exit("❌ التحديث يتطلب --page-id (يظهر في: page --list)")
+        body = {}
+        if args.file:
+            body["content"] = read_content(args.file)
+            guard_secrets(cfg, body["content"])
+        if args.title:
+            body["title"] = args.title
+        if not body:
+            sys.exit("❌ لا شيء لتحديثه — مرر --file و/أو --title")
+        status, page = auth.api("PATCH", f"/blogs/{blog_id}/pages/{args.page_id}", body)
+        if status != 200:
+            sys.exit(f"❌ فشل تحديث الصفحة ({status}): {page}")
+        print(f"✅ حُدِّثت الصفحة: {page.get('url')}")
+        return
+
+    if not args.file or not args.title:
+        sys.exit("❌ الإنشاء يتطلب --file و--title (أو استخدم --list / --update --page-id)")
+    content = read_content(args.file)
+    guard_secrets(cfg, content)
+    slug = slugify(args.slug or args.title)
+
+    # نفس حيلة الرابط النظيف: إنشاء بعنوان slug ثم تحديث للعنوان العربي
+    status, page = auth.api("POST", f"/blogs/{blog_id}/pages", {
+        "kind": "blogger#page",
+        "title": slug,
+        "content": content,
+    })
+    if status not in (200, 201):
+        sys.exit(f"❌ فشل إنشاء الصفحة ({status}): {page}")
+    page_id = page["id"]
+    status, page = auth.api("PATCH", f"/blogs/{blog_id}/pages/{page_id}", {
+        "title": args.title,
+        "content": content,
+    })
+    if status != 200:
+        sys.exit(f"❌ فشل تحديث عنوان الصفحة ({status}): {page}")
+    print(f"✅ أُنشئت الصفحة: {page.get('url')}")
+    if slug not in (page.get("url") or ""):
+        print(f"⚠️ رابط الصفحة لا يحتوي {slug} — صحّحه يدوياً من محرر الصفحة إن لزم.")
+
+
+def cmd_comments(args):
+    """إدارة التعليقات: عرض / اعتماد / وسم كسبام / حذف (متطلب أدسنس)."""
+    cfg = load_config()
+    auth = BloggerAuth(cfg)
+    blog_id = cfg["blog_id"]
+
+    if args.approve or args.spam or args.delete:
+        if not args.id:
+            sys.exit("❌ الإجراء يتطلب --id (يظهر في قائمة التعليقات)")
+        if sum(bool(x) for x in (args.approve, args.spam, args.delete)) != 1:
+            sys.exit("❌ اختر إجراءً واحداً فقط: --approve أو --spam أو --delete")
+        if args.approve:
+            status, resp = auth.api("PUT", f"/blogs/{blog_id}/comments/{args.id}/approve")
+            action = "اعتماد"
+        elif args.spam:
+            status, resp = auth.api("PUT", f"/blogs/{blog_id}/comments/{args.id}/spam")
+            action = "وسم كسبام"
+        else:
+            status, resp = auth.api("DELETE", f"/blogs/{blog_id}/comments/{args.id}")
+            action = "حذف"
+        if status not in (200, 204):
+            sys.exit(f"❌ فشل {action} ({status}): {resp}")
+        print(f"✅ نُفِّذ {action} على التعليق {args.id}")
+        return
+
+    status, res = auth.api("GET", f"/blogs/{blog_id}/comments?maxResults=20")
+    if status != 200:
+        sys.exit(f"❌ فشل جلب التعليقات ({status}): {res}")
+    items = res.get("items", [])
+    if not items:
+        print("لا تعليقات بعد.")
+        return
+    print(f"{'comment_id':<22} {'الحالة':<8} الكاتب — مقتطف")
+    for c in items:
+        author = (c.get("author") or {}).get("displayName", "؟")
+        snippet = (c.get("content") or "")[:40].replace("\n", " ")
+        print(f"{c['id']:<22} {c.get('status','?'):<8} {author} — {snippet}")
+    print("\nالإجراءات: --approve --id X | --spam --id X | --delete --id X")
+
+
+def cmd_token(args):
+    """إدارة رمز الاتصال: عرض الحالة / تعيين جديد / مسح — أنت تتحكم به بنفسك."""
+    cfg = load_config()
+
+    if args.set:
+        cfg["refresh_token"] = args.set.strip()
+        save_config(cfg)
+        print("✅ حُفظ التوكن الجديد — جارٍ اختباره...")
+        auth = BloggerAuth(cfg)
+        status, blog = auth.api("GET", f"/blogs/{cfg['blog_id']}")
+        if status == 200:
+            print(f"✅ التوكن الجديد يعمل: «{blog.get('name')}» — {blog.get('url')}")
+        else:
+            print(f"❌ التوكن الجديد لا يعمل ({status}): {blog}")
+            print("   تأكد من نسخ refresh_token كاملاً وصحة client_id/client_secret.")
+        return
+
+    if args.clear:
+        cfg["refresh_token"] = ""
+        save_config(cfg)
+        print("🗑️ مُسح التوكن من الإعدادات.")
+        print("   لتعطيله نهائياً عند جوجل: Cloud Console ← Credentials ← احذف عميل OAuth"
+              " (يبطل كل التوكنات المشتقة منه فوراً).")
+        return
+
+    present = bool(cfg.get("refresh_token"))
+    print(f"🔐 حالة رمز الاتصال (refresh_token): {'موجود ✓' if present else 'غير موجود ✗'}")
+    if present:
+        tok = cfg["refresh_token"]
+        masked = (tok[:6] + "…" + tok[-4:]) if len(tok) > 12 else "…"
+        print(f"   بصمة آمنة للمعاينة: {masked}")
+        auth = BloggerAuth(cfg)
+        status, blog = auth.api("GET", f"/blogs/{cfg['blog_id']}")
+        if status == 200:
+            print(f"✅ الاتصال بالمدونة يعمل: «{blog.get('name')}»")
+        else:
+            print(f"⚠️ الاتصال فشل ({status}) — التوكن منتهٍ؟ أعد setup أو: token --set <جديد>")
+    else:
+        print("   لا يوجد توكن بعد — شغّل: python3 blogger_publish.py setup")
+    print("\n🔒 مكان التوكن: scripts/blogger_config.json (مستودعك الخاص، بجانب كود الأداة).")
+    print("   لا يُوضع التوكن في كود الموقع أبداً — الأداة تتصل بجوجل مباشرة ولا تمر عبر الموقع،")
+    print("   لذا تحليل الموقع بأي أداة خارجية لا يكشف أي سر.")
+    print("   للتغيير: python3 blogger_publish.py token --set <التوكن-الجديد>")
+    print("   للمسح:   python3 blogger_publish.py token --clear")
+
+
 def main():
-    parser = argparse.ArgumentParser(description="النشر على Blogger عبر Blogger API v3 (رسمي ومجاني)")
+    parser = argparse.ArgumentParser(
+        description="التحكم الكامل بمدونة Blogger عبر Blogger API v3 (رسمي ومجاني، بلا أدوات خارجية)")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("setup", help="إعداد لمرة واحدة: تفويض OAuth وحفظ refresh_token")
 
-    p_pub = sub.add_parser("publish", help="نشر مقال جديد (مسودة → عنوان عربي → نشر)")
+    p_pub = sub.add_parser("publish", help="نشر مقال جديد (مسودة ← عنوان عربي ← نشر)")
     p_pub.add_argument("--file", required=True, help="ملف HTML الخاص بالمقال (المحتوى فقط)")
     p_pub.add_argument("--title", required=True, help="العنوان النهائي (عربي)")
     p_pub.add_argument("--slug", help="الرابط الدائم الإنجليزي (مثل: jei-mod) — يُشتق من العنوان إن حُذف")
@@ -333,9 +529,33 @@ def main():
 
     sub.add_parser("list", help="عرض آخر 10 مقالات (اختبار الاتصال)")
 
+    p_del = sub.add_parser("delete", help="حذف مقال أو صفحة")
+    p_del.add_argument("--id", required=True, help="معرف المقال/الصفحة")
+    p_del.add_argument("--type", choices=["post", "page"], default="post",
+                       help="نوع العنصر: post (افتراضي) أو page")
+
+    p_page = sub.add_parser("page", help="إدارة صفحات الموقع (من نحن، اتصل بنا، DMCA...)")
+    p_page.add_argument("--file", help="ملف HTML لمحتوى الصفحة")
+    p_page.add_argument("--title", help="عنوان الصفحة")
+    p_page.add_argument("--slug", help="الرابط الإنجليزي للصفحة (مثل: about)")
+    p_page.add_argument("--page-id", help="معرف الصفحة (للتحديث)")
+    p_page.add_argument("--update", action="store_true", help="تحديث صفحة موجودة")
+    p_page.add_argument("--list", action="store_true", help="عرض صفحات الموقع")
+
+    p_com = sub.add_parser("comments", help="إدارة التعليقات: عرض/اعتماد/سبام/حذف")
+    p_com.add_argument("--approve", action="store_true", help="اعتماد تعليق")
+    p_com.add_argument("--spam", action="store_true", help="وسم تعليق كسبام")
+    p_com.add_argument("--delete", action="store_true", help="حذف تعليق")
+    p_com.add_argument("--id", help="معرف التعليق (يظهر في القائمة)")
+
+    p_tok = sub.add_parser("token", help="إدارة رمز الاتصال: عرض/تعيين/مسح")
+    p_tok.add_argument("--set", help="تعيين توكن جديد (refresh_token) — ضعه بين علامتي اقتباس")
+    p_tok.add_argument("--clear", action="store_true", help="مسح التوكن من الإعدادات")
+
     args = parser.parse_args()
-    {"setup": cmd_setup, "publish": cmd_publish,
-     "update": cmd_update, "list": cmd_list}[args.command](args)
+    {"setup": cmd_setup, "publish": cmd_publish, "update": cmd_update,
+     "list": cmd_list, "delete": cmd_delete, "page": cmd_page,
+     "comments": cmd_comments, "token": cmd_token}[args.command](args)
 
 
 if __name__ == "__main__":
