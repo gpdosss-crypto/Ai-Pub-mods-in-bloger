@@ -53,6 +53,7 @@ CONTEXT_REPO: "gpdosss-crypto/Ai-Pub-mods-in-bloger"   # مستودع ملفات
 MODS_REPO: "gpdosss-crypto/All-modetaris-mods"         # مستودع استضافة ملفات المودات وصور المقالات
 RAW_BASE: "https://raw.githubusercontent.com/gpdosss-crypto/All-modetaris-mods/main"
 CUTY_TOKEN: "ed64005d43b623b922196b918"
+BULKPUBLISH_KEY: "bp_2100fff4ddb8c93c108f08f3e06d92865f77cfc5f09d9125015221426c1b977e"   # ترويج اجتماعي فقط — لا تنشر مقالات بلوجر أبداً (التفصيل ملف 10، قسم 12)
 # OAuth الخاص بالنشر في scripts/blogger_config.json (يُنشأ بإعداد ملف 10 — سري لا يُنشر)
 ```
 
@@ -71,6 +72,7 @@ CUTY_TOKEN: "ed64005d43b623b922196b918"
 | 9. تركيب القالب والزر الأزرق والصورة | `context/06-article-template.md` | HTML نهائي |
 | 10. المراجعة النهائية | `context/08-final-checklist.md` | قائمة ناجحة |
 | 11. النشر والتحكم الكامل بالمدونة | `context/10-blogger-auto-publishing.md` + `scripts/blogger_publish.py` | مقال منشور/مجدول + صفحات + تعليقات + الرابط النهائي |
+| 12. (اختياري) الترويج عن المقال اجتماعياً | `context/10` قسم 12 + أمر `promote` | منشور ترويجي على القنوات |
 
 ## 6) تنسيق التسليم النهائي
 
@@ -98,4 +100,5 @@ CUTY_TOKEN: "ed64005d43b623b922196b918"
 - استخدام مواقع رفع الملفات (MediaFire وأمثالها) في أي رابط تحميل.
 - تعديل ملف مود أو إعادة حزمه قبل الرفع — الملف يُرفع كما أنزله المطوّر.
 - استخدام أي أداة أو خدمة طرف ثالث للنشر — الأداة الرسمية في `scripts/` فقط.
+- استخدام BulkPublish لنشر مقالات بلوجر — إنها للترويج الاجتماعي فقط (لا تدعم بلوجر أصلاً).
 - ادّعاء النشر في الوضع ب — لا يُقال «نُشر» إلا بعد نجاح فعلي موثّق بالرابط.
