@@ -22,6 +22,8 @@ Python 3.8+ بمكتبات النظام فقط (لا تحتاج pip install أي
   page                  إدارة صفحات الموقع (من نحن، اتصل بنا، DMCA...)
   comments              إدارة التعليقات (عرض/اعتماد/سبام/حذف)
   token                 إدارة رمز الاتصال: عرض الحالة / تعيين جديد / مسح
+  promote               📣 الترويج للمقال على القنوات الاجتماعية عبر BulkPublish
+                        (للترويج فقط — BulkPublish لا تنشر على بلوجر أبداً)
 
 أمثلة:
   python3 blogger_publish.py setup
@@ -55,21 +57,23 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(SCRIPT_DIR, "blogger_config.json")
 SCOPE = "https://www.googleapis.com/auth/blogger"
 API_BASE = "https://www.googleapis.com/blogger/v3"
+BP_API_BASE = "https://app.bulkpublish.com/api"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 
 
 # ─────────────────────────── أدوات مساعدة ───────────────────────────
 
-def load_config():
+def load_config(strict=True):
     if not os.path.exists(CONFIG_PATH):
         sys.exit("❌ blogger_config.json غير موجود.\n"
                  "   انسخ scripts/blogger_config.example.json إلى blogger_config.json واملأ بياناتك.")
     with open(CONFIG_PATH, encoding="utf-8") as f:
         cfg = json.load(f)
-    for key in ("blog_id", "client_id", "client_secret"):
-        if "PASTE" in str(cfg.get(key, "PASTE")) or not cfg.get(key):
-            sys.exit(f"❌ الحقل {key} فارغ في blogger_config.json — املأه من Google Cloud Console أولًا.")
+    if strict:
+        for key in ("blog_id", "client_id", "client_secret"):
+            if "PASTE" in str(cfg.get(key, "PASTE")) or not cfg.get(key):
+                sys.exit(f"❌ الحقل {key} فارغ في blogger_config.json — املأه من Google Cloud Console أولًا.")
     return cfg
 
 
@@ -460,6 +464,80 @@ def cmd_comments(args):
     print("\nالإجراءات: --approve --id X | --spam --id X | --delete --id X")
 
 
+def bp_headers(cfg):
+    """ترويسات BulkPublish — خدمة ترويج اجتماعي فقط (لا تنشر على بلوجر أبداً)."""
+    key = str(cfg.get("bulkpublish_api_key") or "")
+    if not key or "PASTE" in key:
+        sys.exit("❌ bulkpublish_api_key غير مضبوط في blogger_config.json.\n"
+                 "   انسخه من لوحة BulkPublish — وهو للترويج الاجتماعي فقط.")
+    return {"Authorization": f"Bearer {key}"}
+
+
+def cmd_promote(args):
+    """📣 الترويج للمقال على القنوات الاجتماعية عبر BulkPublish (ليس لنشر بلوجر)."""
+    cfg = load_config(strict=False)
+    headers = bp_headers(cfg)
+
+    if args.list:
+        status, res = http_json("GET", f"{BP_API_BASE}/channels", headers=headers)
+        if status == 429:
+            sys.exit("⏳ حصة BulkPublish اليومية انتهت (10/10 على الخطة المجانية).\n"
+                     "   تتجدد منتصف الليل UTC — أعد المحاولة غداً أو رقِّ الخطة.")
+        if status != 200:
+            sys.exit(f"❌ فشل جلب القنوات ({status}): {res}")
+        items = res if isinstance(res, list) else (res.get("items") or res.get("data") or [])
+        if not items:
+            print("لا قنوات متصلة بهذا المفتاح بعد — اربطها من لوحة BulkPublish.")
+            return
+        print(f"{'channelId':<12} {'المنصة':<13} الاسم")
+        for ch in items:
+            cid = ch.get("id") or ch.get("channelId")
+            platform = ch.get("platform") or ch.get("network") or "؟"
+            name = ch.get("name") or ch.get("username") or "؟"
+            print(f"{str(cid):<12} {str(platform):<13} {name}")
+        print("\nاستخدم المعرفات في: promote --channel-ids 1,2")
+        return
+
+    if not args.title or not args.url:
+        sys.exit("❌ الترويج يتطلب --title و--url (رابط المقال الكامل)")
+    if not args.channel_ids:
+        sys.exit("❌ حدد القنوات: --channel-ids 1,2 (المعرفات من: promote --list)")
+    if not str(args.url).startswith("http"):
+        sys.exit("❌ --url يجب أن يكون رابطاً كاملاً يبدأ بـ https://")
+
+    guard_secrets(cfg, f"{args.title} {args.url} {args.content or ''}")  # لا سر في المنشور
+
+    channels = []
+    for part in args.channel_ids.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            channels.append({"channelId": int(part)})
+        except ValueError:
+            sys.exit(f"❌ معرف قناة غير صالح: {part} (أرقام فقط — من promote --list)")
+
+    body = {
+        "content": args.content or f"{args.title}\n🔗 {args.url}",
+        "channels": channels,
+        "status": "scheduled" if args.schedule else "published",
+    }
+    if args.schedule:
+        body["scheduledAt"] = args.schedule
+
+    status, resp = http_json("POST", f"{BP_API_BASE}/posts", body, headers)
+    if status == 429:
+        sys.exit("⏳ حصة BulkPublish اليومية انتهت (10/10 مجاناً) — تتجدد منتصف الليل UTC.\n"
+                 "   روج لمقال واحد اليوم، أو رقِّ الخطة ($13.99/شهر = 5000 طلب/يوم).")
+    if status not in (200, 201):
+        sys.exit(f"❌ فشل إنشاء منشور الترويج ({status}): {resp}\n"
+                 "   لو الخطأ يتعلق بقيمة status جرّب --schedule بتوقيت ISO بدل النشر الفوري.")
+    print("📣 نُشر/جُدول منشور الترويج بنجاح:")
+    print("   " + json.dumps(resp, ensure_ascii=False)[:600])
+    print("⚠️ تذكير الحصة: كل ترويج يستهلك ~2 طلبات (قائمة + منشور) من 10/يوم على الخطة المجانية —")
+    print("   وحصة OmniCast (فيديوهات) تُخصم من نفس المفتاح إن كان نفس الحساب.")
+
+
 def cmd_token(args):
     """إدارة رمز الاتصال: عرض الحالة / تعيين جديد / مسح — أنت تتحكم به بنفسك."""
     cfg = load_config()
@@ -552,10 +630,18 @@ def main():
     p_tok.add_argument("--set", help="تعيين توكن جديد (refresh_token) — ضعه بين علامتي اقتباس")
     p_tok.add_argument("--clear", action="store_true", help="مسح التوكن من الإعدادات")
 
+    p_pro = sub.add_parser("promote", help="📣 الترويج للمقال على القنوات الاجتماعية عبر BulkPublish (ليس لنشر بلوجر)")
+    p_pro.add_argument("--list", action="store_true", help="عرض القنوات الاجتماعية المتصلة بالمفتاح")
+    p_pro.add_argument("--title", help="عنوان منشور الترويج")
+    p_pro.add_argument("--url", help="رابط المقال الكامل (https://...)")
+    p_pro.add_argument("--content", help="نص المنشور (افتراضياً: العنوان + الرابط)")
+    p_pro.add_argument("--channel-ids", help="معرفات القنوات مفصولة بفواصل (من --list)")
+    p_pro.add_argument("--schedule", help="جدولة بتوقيت ISO (مثل: 2027-01-05T09:00:00Z)")
+
     args = parser.parse_args()
     {"setup": cmd_setup, "publish": cmd_publish, "update": cmd_update,
      "list": cmd_list, "delete": cmd_delete, "page": cmd_page,
-     "comments": cmd_comments, "token": cmd_token}[args.command](args)
+     "comments": cmd_comments, "token": cmd_token, "promote": cmd_promote}[args.command](args)
 
 
 if __name__ == "__main__":

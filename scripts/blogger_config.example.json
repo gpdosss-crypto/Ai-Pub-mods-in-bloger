@@ -4,5 +4,6 @@
   "client_id": "PASTE_FROM_GOOGLE_CLOUD_CONSOLE.apps.googleusercontent.com",
   "client_secret": "PASTE_FROM_GOOGLE_CLOUD_CONSOLE",
   "redirect_port": 8917,
-  "refresh_token": ""
+  "refresh_token": "",
+  "bulkpublish_api_key": "bp_PASTE_FROM_BULKPUBLISH_DASHBOARD"
 }
